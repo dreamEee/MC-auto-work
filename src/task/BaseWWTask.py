@@ -1,8 +1,9 @@
 import math
+import random
 import re
 import time
 from datetime import datetime, timedelta
-from typing import List
+from typing import List, Optional
 
 import numpy as np
 
@@ -10,6 +11,8 @@ from ok import BaseTask, Logger, find_boxes_by_name, og, find_color_rectangles, 
 from ok import CannotFindException
 import cv2
 
+from src import humanizer
+from src.foreground_driver import FOREGROUND_CONFIG, ForegroundDriver
 from src.Labels import Labels
 from src.scene.WWScene import WWScene
 
@@ -40,6 +43,78 @@ class BaseWWTask(BaseTask):
         self.key_config = self.get_global_config('Game Hotkey')  # 游戏热键配置
         self.next_monthly_card_start = 0
         self.scene: WWScene | None = None
+        self._in_combat_combo = False
+        self._fg_driver = ForegroundDriver()
+        if FOREGROUND_CONFIG.get("enabled", True):
+            executor = getattr(self, "executor", None)
+            dm = getattr(executor, "device_manager", None) if executor is not None else None
+            hw = getattr(dm, "hwnd_window", None) if dm is not None else None
+            if hw is not None and hasattr(hw, "to_handle_mute"):
+                hw.to_handle_mute = False
+        self._fatigue_last_break_ts = time.time()
+        self._fatigue_next_interval = random.uniform(
+            *humanizer.HUMANIZER_CONFIG["fatigue_interval_minutes"]
+        ) * 60.0
+
+    def _get_fg_driver(self) -> ForegroundDriver:
+        driver = getattr(self, "_fg_driver", None)
+        if driver is None:
+            driver = ForegroundDriver()
+            self._fg_driver = driver
+        return driver
+
+    @property
+    def _target_hwnd(self) -> Optional[int]:
+        raw_hwnd = getattr(self, "hwnd", None)
+        if isinstance(raw_hwnd, int) and raw_hwnd > 0:
+            return raw_hwnd
+        if raw_hwnd is not None:
+            val = (
+                getattr(raw_hwnd, "top_hwnd", 0)
+                or getattr(raw_hwnd, "hwnd", 0)
+                or getattr(raw_hwnd, "real_hwnd", 0)
+            )
+            if isinstance(val, int) and val > 0:
+                return val
+        executor = getattr(self, "executor", None)
+        if executor is not None:
+            dm = getattr(executor, "device_manager", None)
+            hw = getattr(dm, "hwnd_window", None) if dm is not None else None
+            if hw is not None:
+                val = (
+                    getattr(hw, "top_hwnd", 0)
+                    or getattr(hw, "hwnd", 0)
+                    or getattr(hw, "real_hwnd", 0)
+                )
+                if isinstance(val, int) and val > 0:
+                    return val
+            for attr_name in ("device", "interaction"):
+                obj = getattr(executor, attr_name, None)
+                if isinstance(obj, dict):
+                    val = obj.get("real_hwnd")
+                    if isinstance(val, int) and val > 0:
+                        return val
+                elif obj is not None:
+                    val = (
+                        getattr(obj, "top_hwnd", 0)
+                        or getattr(obj, "hwnd", 0)
+                        or getattr(obj, "real_hwnd", 0)
+                    )
+                    if isinstance(val, int) and val > 0:
+                        return val
+        return None
+
+    def _safe_reset_scene(self):
+        executor = getattr(self, "executor", None)
+        if executor is not None and hasattr(executor, "reset_scene"):
+            executor.reset_scene()
+
+    def handle_mute(self, *args, **kwargs):
+        if FOREGROUND_CONFIG.get("enabled", True):
+            return
+        hw = getattr(self, "hwnd", None)
+        if hw is not None and hasattr(hw, "handle_mute"):
+            return hw.handle_mute(*args, **kwargs)
 
     @property
     def logged_in(self):
@@ -347,17 +422,277 @@ class BaseWWTask(BaseTask):
                              threshold=0.8,
                              target_height=720)
 
-    def click(self, x=-1, y=-1, move_back=False, name=None, interval=-1, move=False, down_time=0.01, after_sleep=0,
-              key="left"):
-        if x == -1 and y == -1:
-            x = self.width_of_screen(0.5)
-            y = self.height_of_screen(0.5)
-            move = False
-            down_time = 0.01
+    def _screen_size(self):
+        try:
+            w = self.width
+            h = self.height
+            if w and h:
+                return int(w), int(h)
+        except Exception:
+            pass
+        return 1920, 1080
+
+    def _after_input_sleep(self, after_sleep):
+        if not after_sleep or after_sleep <= 0:
+            return
+        if getattr(self, 'executor', None) is not None:
+            self.sleep(after_sleep)
         else:
-            down_time = 0.2
-        return super().click(x, y, move_back, name, interval, move=move, down_time=down_time, after_sleep=after_sleep,
-                             key=key)
+            in_combo = getattr(self, '_in_combat_combo', False)
+            time.sleep(humanizer.jitter_sleep_time(after_sleep, in_combat_combo=in_combo))
+
+    def _resolve_click_target(self, x, y):
+        sw, sh = self._screen_size()
+        if hasattr(x, 'x') and hasattr(x, 'y') and hasattr(x, 'width') and hasattr(x, 'height'):
+            return humanizer.randomize_box_point(x.x, x.y, x.width, x.height)
+        if isinstance(x, list):
+            if not x:
+                return None, None
+            box = x[0]
+            if hasattr(box, 'x') and hasattr(box, 'y') and hasattr(box, 'width') and hasattr(box, 'height'):
+                return humanizer.randomize_box_point(box.x, box.y, box.width, box.height)
+            return None, None
+        if isinstance(x, (int, float)) and isinstance(y, (int, float)):
+            if (0 < x < 1 or 0 < y < 1) or (0.0 < float(x) <= 1.0 and 0.0 < float(y) <= 1.0):
+                try:
+                    px_x = self.width_of_screen(x)
+                    px_y = self.height_of_screen(y)
+                except Exception:
+                    px_x = int(round(float(x) * sw))
+                    px_y = int(round(float(y) * sh))
+                return humanizer.randomize_point(px_x, px_y, sw, sh)
+            return humanizer.randomize_point(int(x), int(y), sw, sh)
+        return None, None
+
+    def click(self, x=-1, y=-1, move_back=False, name=None, interval=-1, move=False, down_time=0.01, after_sleep=0,
+              key="left", hcenter=False, vcenter=False, *args, **kwargs):
+        in_combo = getattr(self, '_in_combat_combo', False)
+        if not FOREGROUND_CONFIG.get("enabled", True):
+            if x == -1 and y == -1:
+                x = self.width_of_screen(0.5)
+                y = self.height_of_screen(0.5)
+                move = False
+                base_down_time = 0.01
+            else:
+                base_down_time = down_time if in_combo else (0.2 if down_time == 0.01 else down_time)
+            actual_down_time = humanizer.random_hold_time(base_down_time, in_combat_combo=in_combo)
+            rx, ry = self._resolve_click_target(x, y)
+            if rx is None or ry is None:
+                return super().click(
+                    x, y, move_back, name, interval, move=move,
+                    down_time=actual_down_time, after_sleep=after_sleep,
+                    key=key, hcenter=hcenter, vcenter=vcenter, *args, **kwargs
+                )
+            return super().click(
+                rx, ry, move_back, name, interval, move=move,
+                down_time=actual_down_time, after_sleep=after_sleep,
+                key=key, hcenter=hcenter, vcenter=vcenter, *args, **kwargs
+            )
+
+        if interval and interval > 0 and hasattr(self, 'check_interval'):
+            if not self.check_interval(interval):
+                self._safe_reset_scene()
+                return False
+
+        is_box_arg = hasattr(x, 'x') and hasattr(x, 'y') and hasattr(x, 'width') and hasattr(x, 'height')
+        is_box_list = isinstance(x, list)
+
+        # 情况 1：无坐标普攻/重击/中键锁敌，或连招中非显式 Box/name 点击
+        if (
+            (not is_box_arg and not is_box_list and x == -1 and y == -1 and name is None)
+            or (not is_box_arg and not is_box_list and x == 0 and y == 0 and name is None)
+            or (in_combo and not is_box_arg and not is_box_list and name is None)
+        ):
+            is_explicit_ui_target = False
+            cx, cy = -1, -1
+            base_down_time = down_time if in_combo else (0.01 if down_time == 0.01 else down_time)
+        # 情况 2：Box / list[Box]
+        elif is_box_arg or is_box_list:
+            is_explicit_ui_target = True
+            cx, cy = self._resolve_click_target(x, y)
+            if cx is None or cy is None:
+                self._safe_reset_scene()
+                return False
+            base_down_time = down_time if in_combo else (0.2 if down_time == 0.01 else down_time)
+        # 情况 2b：传入 name 且未传入具体坐标 -> 通过 find_one(name) 定位 Box
+        elif x == -1 and y == -1 and name is not None:
+            is_explicit_ui_target = True
+            target_box = self.find_one(name) if hasattr(self, 'find_one') else None
+            cx, cy = self._resolve_click_target(target_box, -1)
+            if cx is None or cy is None:
+                self._safe_reset_scene()
+                return False
+            base_down_time = down_time if in_combo else (0.2 if down_time == 0.01 else down_time)
+        # 情况 3：具体归一化坐标或像素坐标
+        else:
+            is_explicit_ui_target = True
+            cx, cy = self._resolve_click_target(x, y)
+            if cx is None or cy is None:
+                self._safe_reset_scene()
+                return False
+            base_down_time = down_time if in_combo else (0.2 if down_time == 0.01 else down_time)
+
+        actual_down_time = humanizer.random_hold_time(base_down_time, in_combat_combo=in_combo)
+        result = self._get_fg_driver().smart_click(
+            hwnd=self._target_hwnd,
+            client_x=cx,
+            client_y=cy,
+            button=key,
+            down_time=actual_down_time,
+            is_explicit_ui_target=is_explicit_ui_target,
+            smooth_move=(bool(move) and not in_combo),
+        )
+        if name:
+            logger.debug(f'[Foreground] {key}_click {name} ({cx}, {cy}) ok={result}')
+        self._after_input_sleep(after_sleep)
+        self._safe_reset_scene()
+        return result
+
+    def click_box(self, box=None, relative_x=0.5, relative_y=0.5, raise_if_not_found=False,
+                  move_back=False, move=True, down_time=0.01, after_sleep=1):
+        if not FOREGROUND_CONFIG.get("enabled", True):
+            return super().click_box(
+                box=box,
+                relative_x=relative_x,
+                relative_y=relative_y,
+                raise_if_not_found=raise_if_not_found,
+                move_back=move_back,
+                move=move,
+                down_time=down_time,
+                after_sleep=after_sleep,
+            )
+
+        if isinstance(box, list):
+            box = box[0] if len(box) > 0 else None
+        if isinstance(box, str) and hasattr(self, 'get_box_by_name'):
+            box = self.get_box_by_name(box)
+        if not box:
+            logger.error("click_box box is None")
+            if raise_if_not_found:
+                raise Exception("click_box box is None")
+            return None
+
+        box_name = getattr(box, 'name', 'box')
+        if relative_x == 0.5 and relative_y == 0.5:
+            return self.click(
+                box,
+                move_back=move_back,
+                name=box_name,
+                move=move,
+                down_time=down_time,
+                after_sleep=after_sleep,
+            )
+
+        tx = int(round(box.x + box.width * relative_x))
+        ty = int(round(box.y + box.height * relative_y))
+        return self.click(
+            tx,
+            ty,
+            move_back=move_back,
+            name=box_name,
+            move=move,
+            down_time=down_time,
+            after_sleep=after_sleep,
+        )
+
+    def send_key(self, key, down_time=0.02, interval=-1, after_sleep=0, *args, **kwargs):
+        if not FOREGROUND_CONFIG.get("enabled", True):
+            in_combo = getattr(self, '_in_combat_combo', False)
+            actual_down_time = humanizer.random_hold_time(down_time, in_combat_combo=in_combo)
+            return super().send_key(
+                key,
+                down_time=actual_down_time,
+                interval=interval,
+                after_sleep=after_sleep,
+                *args,
+                **kwargs,
+            )
+
+        if hasattr(self, 'validate_key'):
+            key = self.validate_key(key)
+        if interval and interval > 0 and hasattr(self, 'check_interval'):
+            if not self.check_interval(interval):
+                self._safe_reset_scene()
+                return False
+
+        in_combo = getattr(self, '_in_combat_combo', False)
+        actual_down_time = humanizer.random_hold_time(down_time, in_combat_combo=in_combo)
+        self._safe_reset_scene()
+        result = self._get_fg_driver().send_key(self._target_hwnd, key, down_time=actual_down_time)
+        self._after_input_sleep(after_sleep)
+        return result
+
+    def send_key_down(self, key, after_sleep=0, *args, **kwargs):
+        if not FOREGROUND_CONFIG.get("enabled", True):
+            return super().send_key_down(key, after_sleep=after_sleep)
+        if hasattr(self, 'validate_key'):
+            key = self.validate_key(key)
+        self._safe_reset_scene()
+        result = self._get_fg_driver().key_down(self._target_hwnd, key)
+        self._after_input_sleep(after_sleep)
+        return result
+
+    def send_key_up(self, key, after_sleep=0, *args, **kwargs):
+        if not FOREGROUND_CONFIG.get("enabled", True):
+            return super().send_key_up(key, after_sleep=after_sleep)
+        if hasattr(self, 'validate_key'):
+            key = self.validate_key(key)
+        self._safe_reset_scene()
+        result = self._get_fg_driver().key_up(self._target_hwnd, key)
+        self._after_input_sleep(after_sleep)
+        return result
+
+    def move(self, x, y):
+        if not FOREGROUND_CONFIG.get("enabled", True):
+            return super().move(x, y)
+        driver = self._get_fg_driver()
+        if driver.is_cursor_showing():
+            result = driver.move_Cursor_abs(self._target_hwnd, int(x), int(y), smooth=False)
+        else:
+            w, h = self._screen_size()
+            dx = int(x) - (w // 2)
+            dy = int(y) - (h // 2)
+            result = driver.move_relative_camera(self._target_hwnd, dx, dy)
+        self._safe_reset_scene()
+        return result
+
+    def mouse_down(self, x=-1, y=-1, name=None, key="left"):
+        if not FOREGROUND_CONFIG.get("enabled", True):
+            return super().mouse_down(x=x, y=y, name=name, key=key)
+        self._safe_reset_scene()
+        return self._get_fg_driver().mouse_down(self._target_hwnd, x=int(x), y=int(y), button=key)
+
+    def mouse_up(self, name=None, key="left", x=-1, y=-1):
+        if not FOREGROUND_CONFIG.get("enabled", True):
+            return super().mouse_up(name=name, key=key)
+        self._safe_reset_scene()
+        return self._get_fg_driver().mouse_up(self._target_hwnd, x=int(x), y=int(y), button=key)
+
+    def scroll(self, x, y, count):
+        if not FOREGROUND_CONFIG.get("enabled", True):
+            return super().scroll(x, y, count)
+        self._safe_reset_scene()
+        return self._get_fg_driver().scroll(self._target_hwnd, int(x), int(y), int(count))
+
+    def check_fatigue_break(self):
+        if not humanizer.HUMANIZER_CONFIG.get("enabled", True) or not humanizer.HUMANIZER_CONFIG.get("enable_fatigue_break", True):
+            return False
+        if not hasattr(self, '_fatigue_last_break_ts'):
+            self._fatigue_last_break_ts = time.time()
+            self._fatigue_next_interval = random.uniform(
+                *humanizer.HUMANIZER_CONFIG["fatigue_interval_minutes"]
+            ) * 60.0
+            return False
+        if time.time() - self._fatigue_last_break_ts >= self._fatigue_next_interval:
+            break_sec = random.uniform(*humanizer.HUMANIZER_CONFIG["fatigue_break_seconds"])
+            self.log_info(f"[Humanizer] Executing scheduled fatigue break for {break_sec:.1f}s...")
+            super().sleep(break_sec)
+            self._fatigue_last_break_ts = time.time()
+            self._fatigue_next_interval = random.uniform(
+                *humanizer.HUMANIZER_CONFIG["fatigue_interval_minutes"]
+            ) * 60.0
+            return True
+        return False
 
     def check_for_monthly_card(self):
         if self.should_check_monthly_card():
@@ -579,6 +914,7 @@ class BaseWWTask(BaseTask):
 
     def pick_echo(self):
         if self.find_f_with_text(target_text=self.absorb_echo_text()):
+            self.sleep(humanizer.get_reaction_delay("normal"))
             self.send_key('f')
             if not self.handle_claim_button():
                 self.log_debug('found a echo picked')
@@ -676,7 +1012,10 @@ class BaseWWTask(BaseTask):
         return False
 
     def sleep(self, timeout):
-        return super().sleep(timeout - self.check_for_monthly_card())
+        in_combo = getattr(self, '_in_combat_combo', False)
+        actual_timeout = humanizer.jitter_sleep_time(timeout, in_combat_combo=in_combo)
+        adjusted = max(0.0, actual_timeout - self.check_for_monthly_card())
+        return super().sleep(adjusted)
 
     def wait_in_team_and_world(self, time_out=10, raise_if_not_found=True, esc=False):
         success = self.wait_until(self.in_team_and_world, time_out=time_out, raise_if_not_found=raise_if_not_found,

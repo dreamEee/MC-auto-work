@@ -77,3 +77,6 @@ repo/
 
 assets/result.json
 src/gui/CharacterCodeTab.py
+custom_chars/
+cyberpunk2077.exe
+cyberpunk2077_version_info.txt

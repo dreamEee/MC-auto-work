@@ -225,7 +225,14 @@ class BaseChar:
         intact so timing/logging behavior remains consistent.
         """
         self.last_perform = time.time()
-        self.do_perform()
+        prev_combo = getattr(self.task, '_in_combat_combo', False)
+        if self.task is not None:
+            self.task._in_combat_combo = True
+        try:
+            self.do_perform()
+        finally:
+            if self.task is not None:
+                self.task._in_combat_combo = prev_combo
         self.logger.debug(f'set current char false {self.index}')
 
     def wait_down(self, click=True):
@@ -1028,6 +1035,32 @@ class BaseChar:
         if check_f_on_switch and not self.check_f_on_switch:
             return False
         return self.task.f_break()
+
+    def dodge(self, after_sleep=0, down_time=0.02):
+        """执行闪避动作 (兼容外部角色代码与快捷编辑器)。"""
+        key_config = getattr(self.task, 'key_config', None) or {}
+        dodge_key = key_config.get('Dodge Key', 'lshift')
+        return self.task.send_key(dodge_key, down_time=down_time, after_sleep=after_sleep)
+
+    def get_resonance_cd(self):
+        """获取共鸣技能剩余冷却时间 (秒)。"""
+        if hasattr(self.task, 'get_cd'):
+            try:
+                cd = self.task.get_cd('resonance')
+                return float(cd) if cd else 0.0
+            except Exception:
+                return 0.0
+        return 0.0
+
+    def get_liberation_cd(self):
+        """获取共鸣解放剩余冷却时间 (秒)。"""
+        if hasattr(self.task, 'get_cd'):
+            try:
+                cd = self.task.get_cd('liberation')
+                return float(cd) if cd else 0.0
+            except Exception:
+                return 0.0
+        return 0.0
 
 
 forte_white_color = {  # 用于检测共鸣回路UI元素可用状态的白色颜色范围。

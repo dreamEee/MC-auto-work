@@ -58,7 +58,10 @@ from src.char.Youhu import Youhu
 from src.char.Yuanwu import Yuanwu
 from src.char.Zani import Zani
 from src.char.Zhezhi import Zhezhi
-from src.char.CustomCharLoader import load_team_char_class, normalize_team
+from src.char.CustomCharLoader import (
+    CHARACTER_DISPLAY_NAMES, load_team_char_class, normalize_team,
+)
+from src.char.ExternalCharLoader import ExternalCharLoader
 
 _char_dict_raw = {
     Labels.char_aalto: {'cls': Aalto, 'char_type': CharType.SUB_DPS,
@@ -229,20 +232,47 @@ def get_char_by_pos(task, box, index, old_char):
     return BaseChar(task, index, char_name=name)
 
 
+def _restore_builtin_char_classes(task, chars):
+    """非三人完整队伍时，若成员仍持有外部队伍覆盖类，安全回退为内置角色类。"""
+    for index, char in enumerate(chars):
+        if char is None:
+            continue
+        info = char_dict.get(getattr(char, 'char_name', None))
+        if info is None:
+            continue
+        builtin_cls = info.get('cls')
+        if builtin_cls is not None and getattr(type(char), '_is_external_team_override', False):
+            replacement = builtin_cls(
+                task,
+                char.index,
+                char_name=char.char_name,
+                confidence=char.confidence,
+                ring_index=char.ring_index,
+                char_type=char.char_type,
+                buff_time=char.buff_time,
+            )
+            replacement.__dict__.update(char.__dict__)
+            chars[index] = replacement
+    return chars
+
+
 def apply_team_char_classes(task, chars):
     """Apply custom code only after the complete three-character team is known."""
     if len(chars) != 3 or any(char is None for char in chars):
-        return chars
+        return _restore_builtin_char_classes(task, chars)
     infos = [char_dict.get(char.char_name) for char in chars]
     if any(info is None for info in infos):
-        return chars
+        return _restore_builtin_char_classes(task, chars)
     builtin_classes = [info['cls'] for info in infos]
     try:
         team = normalize_team(builtin_classes)
     except ValueError:
-        return chars
+        return _restore_builtin_char_classes(task, chars)
+    loader = ExternalCharLoader.instance()
     for index, (char, builtin_cls) in enumerate(zip(chars, builtin_classes)):
-        desired_cls = load_team_char_class(builtin_cls, team)
+        desired_cls = loader.get_team_override_cls(builtin_cls, team)
+        if desired_cls is builtin_cls:
+            desired_cls = load_team_char_class(builtin_cls, team)
         if type(char) is desired_cls:
             continue
         replacement = desired_cls(
@@ -257,6 +287,19 @@ def apply_team_char_classes(task, chars):
         replacement.__dict__.update(char.__dict__)
         chars[index] = replacement
     return chars
+
+
+def get_all_registered_char_names():
+    """返回 [(类名, 显示名), ...] 供角色代码编辑器选择使用。"""
+    seen = {}
+    for info in char_dict.values():
+        cls = info.get('cls')
+        if cls is None or cls.__name__ in seen:
+            continue
+        cls_name = cls.__name__
+        display_name = CHARACTER_DISPLAY_NAMES.get(cls_name, cls_name)
+        seen[cls_name] = display_name
+    return sorted(seen.items(), key=lambda item: item[0].casefold())
 
 
 def is_float(s):

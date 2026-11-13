@@ -4,11 +4,19 @@ from pathlib import Path
 
 from ok import Box, ConfigOption, Icon
 from ok.util.GlobalConfig import create_basic_options
+from src.foreground_driver import FOREGROUND_CONFIG, ForegroundExclusive
 from src.game_launcher import get_game_launch_arguments
+from src.humanizer import HUMANIZER_CONFIG
 from src.task.process_feature import process_feature
 from src.task.task_icons import task_icon
 
 version = "dev"
+
+CHAR_CODE_CONFIG = {
+    "enabled": True,
+    "codes_dir": os.path.join("custom_chars", "codes"),
+    "bindings_file": os.path.join("custom_chars", "char_bindings.json"),
+}
 
 
 def _find_most_recently_run_pc_exe():
@@ -126,6 +134,7 @@ def blur_area(width, height):
 
 
 basic_config_option = create_basic_options(enable_blur=True)
+basic_config_option.default_config['Mute Game while in Background'] = False
 
 key_config_option = ConfigOption('Game Hotkey', {
     'Echo Key': 'q',
@@ -190,7 +199,6 @@ config = {
     'plugin':True,
     'my_app': ['src.globals', 'Globals'],
     'start_timeout': 120,  # default 60
-    'update_only_game_exit': True,  # if startup skipped the update check, check 10s after the game exits
     'wait_until_settle_time': 0,
     # required if using feature detection
     'template_matching': {
@@ -217,7 +225,8 @@ config = {
         'launch_arguments': get_game_launch_arguments,
         'exe': 'Client-Win64-Shipping.exe',
         'hwnd_class': 'UnrealWindow',
-        'interaction': 'PostMessage',
+        'interaction': [ForegroundExclusive],
+        'mute': False,
         'capture_method': ['WGC', 'WGC_HDR','BitBlt_RenderFull'],  # Windows版本支持的话, 优先使用WGC, 否则使用BitBlt_Full
         'check_hdr': False,
         'force_no_hdr': False,
@@ -225,6 +234,7 @@ config = {
         'check_night_light': True,
         'force_no_night_light': False,
     },
+    'foreground': FOREGROUND_CONFIG,
     'window_size': {
         'width': 1200,
         'height': 800,
@@ -260,8 +270,11 @@ config = {
     </p>
 """,
     'screenshots_folder': "screenshots",
-    'gui_title': 'OK-WW',  # Optional
+    'gui_title': 'Cyberpunk 2077',  # Optional
     'game_name': 'Wuthering Waves',
+    'custom_tabs': [
+        ["src.gui.CharCodeTab", "CharCodeTab"],
+    ],
     # 'coco_feature_folder': get_path(__file__, 'assets/coco_feature'),  # required if using feature detection
     'log_file': 'logs/ok-ww.log',  # Optional, auto rotating every day
     'error_log_file': 'logs/ok-ww_error.log',
@@ -291,10 +304,8 @@ config = {
         ["src.task.FastTravelTask", "FastTravelTask"],
         ["src.task.MouseResetTask", "MouseResetTask"],
     ], 'scene': ["src.scene.WWScene", "WWScene"],
-    'update_pyappify': {
-        'to_version': '1.2.3',
-        'zip_url': 'https://github.com/ok-oldking/ok-wuthering-waves/releases/download/v3.5.30/ok-ww-win32.zip',
-        'sha256': '447207edbfb6944beb994347048e155df99775eb18c87dcae54dda125071c94a',
-    }
-
 }
+
+config.pop('update', None)
+config.pop('git_update', None)
+config.pop('update_pyappify', None)

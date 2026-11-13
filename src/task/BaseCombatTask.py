@@ -9,7 +9,7 @@ import numpy as np
 from ok import Logger, Config
 from ok import color_range_to_bound
 from ok import safe_get
-from src import text_white_color
+from src import humanizer, text_white_color
 from src.char import BaseChar
 from src.char.BaseChar import SwitchPriority, dot_color  # noqa
 from src.char.CharFactory import apply_team_char_classes, get_char_by_pos
@@ -603,6 +603,7 @@ class BaseCombatTask(CombatCheck):
 
                 if self.send_key_and_wait_f(direction, False, time_out=duration, running=True,
                                             target_text=self.absorb_echo_text()):
+                    self.sleep(humanizer.get_reaction_delay("normal"))
                     if self.pick_f():
                         return True
                 total_index += 1
@@ -954,6 +955,8 @@ class BaseCombatTask(CombatCheck):
         for char in self.chars:
             if char:
                 char.reset_state()
+        if hasattr(self, 'check_fatigue_break'):
+            self.check_fatigue_break()
 
     def switch_healer(self):
         if self.switch_healer_enabled():
