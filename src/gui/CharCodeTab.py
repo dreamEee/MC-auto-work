@@ -29,7 +29,6 @@ from ok import Logger
 from ok.core.icons import Icon
 from ok.ui.qt.widget.CustomTab import CustomTab
 from src.char.CharFactory import get_all_registered_char_names
-from src.char.CustomCharLoader import CHARACTER_DISPLAY_NAMES
 from src.char.ExternalCharLoader import (
     ExternalCharLoader,
     format_team_zh_cn,
@@ -437,16 +436,9 @@ class CharCodeTab(CustomTab):
             return False
         for c in team_classes:
             cls_norm = re.sub(r"[\W_]+", "", str(c)).casefold()
-            disp_norm = re.sub(r"[\W_]+", "", str(CHARACTER_DISPLAY_NAMES.get(c, c))).casefold()
-            if cls_norm not in norm_title and disp_norm not in norm_title:
+            if cls_norm not in norm_title:
                 return False
-        max_len = sum(
-            max(
-                len(re.sub(r"[\W_]+", "", str(c))),
-                len(re.sub(r"[\W_]+", "", str(CHARACTER_DISPLAY_NAMES.get(c, c)))),
-            )
-            for c in team_classes
-        )
+        max_len = sum(len(re.sub(r"[\W_]+", "", str(c))) for c in team_classes)
         return len(norm_title) <= max_len + 12
 
     @classmethod

@@ -58,10 +58,11 @@ from src.char.Youhu import Youhu
 from src.char.Yuanwu import Yuanwu
 from src.char.Zani import Zani
 from src.char.Zhezhi import Zhezhi
-from src.char.CustomCharLoader import (
-    CHARACTER_DISPLAY_NAMES, load_team_char_class, normalize_team,
+from src.char.ExternalCharLoader import (
+    ExternalCharLoader,
+    get_zh_cn_char_name,
+    normalize_team_classes,
 )
-from src.char.ExternalCharLoader import ExternalCharLoader
 
 _char_dict_raw = {
     Labels.char_aalto: {'cls': Aalto, 'char_type': CharType.SUB_DPS,
@@ -265,14 +266,12 @@ def apply_team_char_classes(task, chars):
         return _restore_builtin_char_classes(task, chars)
     builtin_classes = [info['cls'] for info in infos]
     try:
-        team = normalize_team(builtin_classes)
+        team = normalize_team_classes(builtin_classes)
     except ValueError:
         return _restore_builtin_char_classes(task, chars)
     loader = ExternalCharLoader.instance()
     for index, (char, builtin_cls) in enumerate(zip(chars, builtin_classes)):
         desired_cls = loader.get_team_override_cls(builtin_cls, team)
-        if desired_cls is builtin_cls:
-            desired_cls = load_team_char_class(builtin_cls, team)
         if type(char) is desired_cls:
             continue
         replacement = desired_cls(
@@ -297,11 +296,9 @@ def get_all_registered_char_names():
         if cls is None or cls.__name__ in seen:
             continue
         cls_name = cls.__name__
-        display_name = CHARACTER_DISPLAY_NAMES.get(cls_name, cls_name)
+        display_name = get_zh_cn_char_name(cls_name)
         seen[cls_name] = display_name
     return sorted(seen.items(), key=lambda item: item[0].casefold())
-
-
 def is_float(s):
     try:
         float(s)
