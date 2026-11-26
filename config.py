@@ -246,27 +246,13 @@ config = {
         'resize_to': [(2560, 1440), (1920, 1080), (1600, 900), (1280, 720)],
         'min_size': (1280, 720)
     },
-    'links': {
-        'default': {
-            'github': 'https://github.com/ok-oldking/ok-wuthering-waves',
-            'discord': 'https://discord.gg/vVyCatEBgA',
-            'faq': 'https://ok-script.com/ok-ww/'
-        },
-        'zh_CN': {
-            'github': 'https://github.com/ok-oldking/ok-wuthering-waves',
-            'discord': 'https://discord.gg/vVyCatEBgA',
-            'faq': 'https://ok-script.com/ok-ww',
-        },
-    },
+    'links': {},
     'about': """
     <p style="color:red;">
-    <strong>本软件是免费开源的。</strong> 如果你被收费，请立即退款。
+    <strong>本软件仅供个人学习与研究使用。</strong>
     </p>
     <p style="color:red;">
-        <strong>本软件仅供个人使用，用于学习Python编程、计算机视觉、UI自动化等。</strong> 请勿将其用于任何营利性或商业用途。
-    </p>
-    <p style="color:red;">
-        <strong>使用本软件可能会导致账号被封。</strong> 请在了解风险后再使用。
+        <strong>使用自动化脚本存在账号风险，请在了解风险后再使用。</strong>
     </p>
 """,
     'screenshots_folder': "screenshots",
@@ -276,8 +262,8 @@ config = {
         ["src.gui.CharCodeTab", "CharCodeTab"],
     ],
     # 'coco_feature_folder': get_path(__file__, 'assets/coco_feature'),  # required if using feature detection
-    'log_file': 'logs/ok-ww.log',  # Optional, auto rotating every day
-    'error_log_file': 'logs/ok-ww_error.log',
+    'log_file': 'logs/app.log',  # Optional, auto rotating every day
+    'error_log_file': 'logs/app_error.log',
     'launcher_log_file': 'logs/launcher.log',
     'launcher_error_log_file': 'logs/launcher_error.log',
     'version': version,

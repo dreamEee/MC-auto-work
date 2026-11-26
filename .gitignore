@@ -28,8 +28,6 @@ thread_dumps.txt
 .claude/
 CLAUDE.md
 # C extensions
-ok
-ok/
 pyappify
 *.cpp
 *.pyx
