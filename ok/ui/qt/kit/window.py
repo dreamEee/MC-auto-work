@@ -231,9 +231,10 @@ class ContentLayer(QWidget):
 
     def paintEvent(self, _event) -> None:
         fill = theme.background("layer")
-        if fill.alpha() == 0:
-            return
         painter = QPainter(self)
+        if fill.alpha() == 0:
+            painter.fillRect(self.rect(), theme.color("window"))
+            return
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         edge = theme.color("border")
         # Extend past the right and bottom edges so only the top-left corner is rounded.
@@ -262,6 +263,7 @@ class KitWindow(QWidget):
         self._native_ready = False
         self._backdrop = None  # unknown until the native frame is set up
         self._backdrop_on = False
+        self.setPalette(theme.palette())
         theme.install(self.title_bar)
         theme.changed.connect(self._on_kit_theme_changed)
         # Create the native window now; callers read windowHandle() before the first show.
@@ -323,6 +325,7 @@ class KitWindow(QWidget):
         return region
 
     def _on_kit_theme_changed(self) -> None:
+        self.setPalette(theme.palette())
         self.update()
         if IS_WINDOWS and self._native_ready:
             self._apply_dark_frame()

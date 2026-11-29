@@ -160,6 +160,7 @@ class ThemeManager(QObject):
         self._accent = QColor(DEFAULT_ACCENT)
         self._roots = []
         self._watching_system = False
+        self._syncing_scheme = False
         self._backdrop = Backdrop.NONE
 
     @property
@@ -293,11 +294,30 @@ class ThemeManager(QObject):
         palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText, self.color("text_disabled"))
         return palette
 
+    def _sync_app_appearance(self) -> None:
+        app = QGuiApplication.instance()
+        if app is None:
+            return
+        hints = app.styleHints()
+        if hints is not None and hasattr(hints, "setColorScheme"):
+            self._syncing_scheme = True
+            try:
+                if self._mode == Theme.LIGHT:
+                    hints.setColorScheme(Qt.ColorScheme.Light)
+                elif self._mode == Theme.DARK:
+                    hints.setColorScheme(Qt.ColorScheme.Dark)
+                elif hasattr(hints, "unsetColorScheme"):
+                    hints.unsetColorScheme()
+            finally:
+                self._syncing_scheme = False
+        app.setPalette(self.palette())
+
     def _apply(self, root) -> None:
         root.setPalette(self.palette())
         root.setStyleSheet(self.stylesheet())
 
     def _refresh(self) -> None:
+        self._sync_app_appearance()
         self._roots = self._live_roots()
         for ref in self._roots:
             self._apply(ref())
@@ -310,6 +330,8 @@ class ThemeManager(QObject):
         self._watching_system = True
 
     def _on_system_scheme_changed(self, _scheme) -> None:
+        if self._syncing_scheme:
+            return
         if self._mode == Theme.AUTO:
             self._refresh()
 
