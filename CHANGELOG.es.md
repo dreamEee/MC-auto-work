@@ -2,6 +2,25 @@
 
 El historial comienza en v3.0.0.
 
+## v3.8.19 (2026-12-01)
+- El farmeo de Ecos en el mundo abierto se reanuda cuando revive el equipo. El diálogo automático deja abierto el aviso de reanimación para que la tarea pueda gestionarlo.
+- La Tarea Diaria reconoce valores de actividad superiores a 100. Si seleccionas Objetivo de mejora y la aplicación está en un idioma distinto del chino simplificado, se usará Supresión Tácita.
+- La configuración de varias cuentas abre el panel de cuentas desde la pantalla de título del juego.
+- Se corrigió un error que confundía el correo del juego con el aviso de la tarjeta mensual.
+- Se actualizó ok-script a 3.0.17. Se corrigió un fallo que a veces impedía mostrar la superposición, se evitó abrir sesiones secundarias de Windows dentro de otras y se mantiene el tamaño de ventana indicado por `--resize` durante toda la ejecución.
+
+## v3.8.18 (2026-11-27)
+- Tareas diarias: se añadió la opción «Usar cajas de Eco para las actividades diarias» (desactivada por defecto) para usar una caja de Eco de la mochila cuando la actividad diaria siga por debajo de 100 y luego reclamar las recompensas diarias (compatible con interfaces en chino simplificado, chino tradicional e inglés).
+- Combate automático: se corrigieron bloqueos al cambiar tras el estado de sueño de Lily, cambios de vuelta a una Lily dormida al terminar el combate, el manejo de ambas formas de ataque cargado y casos límite de picos de Concierto o comprobaciones de combate obsoletas al cambiar de personaje.
+- «3.8 拉海洛方块·逆转»: se limitó la búsqueda de jugadas en fases de cuatro bandejas con un tope de 3 segundos para evitar que se quede colgada al elegir movimiento.
+
+## v3.8.17 (2026-11-27)
+- Sesión secundaria: se corrigió que la vista del juego tapara ventanas emergentes y descripciones, las reconexiones son más fiables y el juego se silencia cuando la ventana está en segundo plano (ok-script 3.0.15b2).
+
+## v3.8.16 (2026-11-26)
+- Nueva opción: ejecutar el juego de PC en una sesión secundaria de Windows, para que las tareas nunca muevan tu propio ratón ni teclado (ok-script 3.0.15b1, beta).
+- Los instaladores y los archivos portátiles ocupan menos.
+
 ## v3.8.15 (2026-11-25)
 - Se corrigieron los errores repetidos de OCR y se restauró la conversión a chino simplificado al usar la interfaz en chino tradicional.
 - Las ejecuciones programadas se cierran si se agota el tiempo de inicio de sesión. Tras revivir, se espera más a que termine el viaje a la baliza.

@@ -658,6 +658,13 @@ class DeviceManager:
     def start(self):
         self.handler.post(self.do_start, remove_existing=True, skip_if_running=True)
 
+    def get_local_overlay_source(self):
+        """Return the local Win32 capture window for overlay attachment, or None."""
+        if isinstance(self.capture_method, BrowserCaptureMethod):
+            return None
+        hwnd_window = self.hwnd_window
+        return None if getattr(hwnd_window, 'is_child_session', False) else hwnd_window
+
     def do_start(self, notify=True):
         logger.debug(f'do_start')
         preferred = self.get_preferred_device()

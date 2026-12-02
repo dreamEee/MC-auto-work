@@ -182,7 +182,22 @@ def _install_qt_disguise_hook():
         pass
 
 
+def _enable_crash_faulthandler():
+    try:
+        import faulthandler
+        import os
+
+        os.makedirs("logs", exist_ok=True)
+        crash_log = open(os.path.join("logs", "crash_traceback.log"), "a", encoding="utf-8")
+        faulthandler.enable(file=crash_log, all_threads=True)
+        # Keep file handle alive for the lifetime of the process.
+        sys._crash_faulthandler_file = crash_log
+    except Exception:
+        pass
+
+
 _apply_process_disguise()
+_enable_crash_faulthandler()
 
 
 if __name__ == "__main__":
