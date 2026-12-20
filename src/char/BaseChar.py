@@ -10,6 +10,7 @@ from src import text_white_color  # noqa
 
 SKILL_TIME_OUT = 15
 RESONANCE_STILL_READY_TIME_OUT = 2  # stop pressing E once it has stayed ready this long after the first press
+LIBERATION_STILL_READY_TIME_OUT = 2  # stop pressing R once it has stayed ready this long after the first press
 
 
 class CharType(StrEnum):
@@ -629,6 +630,7 @@ class BaseChar:
         self.logger.debug(f'click_liberation start')
         start = time.time()
         last_click = 0
+        first_click_time = 0
         clicked = False
         if not self.task.in_liberation:
             while self.liberation_available():  # clicked and still in team wait for animation
@@ -636,10 +638,18 @@ class BaseChar:
                 if send_click:
                     self.click(interval=0.1)
                 now = time.time()
+                if first_click_time != 0 and now - first_click_time > LIBERATION_STILL_READY_TIME_OUT:
+                    # The icon still reads as ready after pressing R repeatedly (false-positive VFX,
+                    # unreadable CD text, or character locked in air/animation). Bail out instead of
+                    # freezing in place for SKILL_TIME_OUT (15s).
+                    self.logger.info(
+                        f'click_liberation still available {now - first_click_time:.1f}s after first press, stop')
+                    return False
                 if now - last_click > 0.1:
                     self.send_liberation_key()
                     if not clicked:
                         clicked = True
+                        first_click_time = now
                     last_click = now
                 if time.time() - start > SKILL_TIME_OUT:
                     self.alert_skill_failed()

@@ -129,6 +129,16 @@ VK_MAP = {
 # 需要附带 KEYEVENTF_EXTENDEDKEY 标志的扩展键
 EXTENDED_VKS = {0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E, 0xA3, 0xA5}
 
+# 全局记录本进程通过 SendInput 合成发送的按键时间戳，供物理按键监听区分人工按键与脚本按键
+_LAST_SYNTHETIC_KEY_TIMES = {}
+
+
+def was_synthetic_key_sent_recently(key: str, window: float = 0.35) -> bool:
+    """检查指定键是否在最近 window 秒内由任意 ForegroundDriver 实例通过 SendInput 发送。"""
+    k = str(key).strip().lower()
+    ts = _LAST_SYNTHETIC_KEY_TIMES.get(k, 0.0)
+    return ts > 0.0 and (time.monotonic() - ts) <= window
+
 
 class ForegroundDriver:
     """
@@ -143,6 +153,14 @@ class ForegroundDriver:
         self._kernel32 = ctypes.windll.kernel32 if hasattr(ctypes, "windll") else None
         self._send_input_override = send_input_fn  # 供单元测试注入 Mock
         self._held_keys = set()
+        self._held_mouse_buttons = set()
+        self._last_synthetic_key_times = {}
+
+    def was_key_sent_recently(self, key: str, window: float = 0.35) -> bool:
+        """检查指定键是否在最近 window 秒内由本驱动通过 SendInput 合成发送。"""
+        k = str(key).strip().lower()
+        ts = self._last_synthetic_key_times.get(k, 0.0)
+        return ts > 0.0 and (time.monotonic() - ts) <= window
 
     # ----------------- 1. 底层系统状态查询 -----------------
     def is_cursor_showing(self) -> bool:
@@ -286,6 +304,9 @@ class ForegroundDriver:
         inp = INPUT(type=INPUT_KEYBOARD)
         inp.union.ki = KEYBDINPUT(wVk=0, wScan=scan, dwFlags=flags, time=0, dwExtraInfo=0)
         self._held_keys.add(k)
+        now_mono = time.monotonic()
+        self._last_synthetic_key_times[k] = now_mono
+        _LAST_SYNTHETIC_KEY_TIMES[k] = now_mono
         self._dispatch_input(inp)
         return True
 
@@ -299,6 +320,9 @@ class ForegroundDriver:
         inp = INPUT(type=INPUT_KEYBOARD)
         inp.union.ki = KEYBDINPUT(wVk=0, wScan=scan, dwFlags=flags, time=0, dwExtraInfo=0)
         self._held_keys.discard(k)
+        now_mono = time.monotonic()
+        self._last_synthetic_key_times[k] = now_mono
+        _LAST_SYNTHETIC_KEY_TIMES[k] = now_mono
         self._dispatch_input(inp)
         return True
 
@@ -310,13 +334,19 @@ class ForegroundDriver:
         return True
 
     def release_all_keys(self):
-        """安全释放所有处于按下状态的按键，防止失焦卡键。"""
+        """安全释放所有处于按下状态的按键与鼠标键，防止失焦卡键。"""
         for k in list(self._held_keys):
             try:
                 self.key_up(None, k)
             except Exception:
                 pass
         self._held_keys.clear()
+        for b in list(self._held_mouse_buttons):
+            try:
+                self.mouse_up(None, button=b)
+            except Exception:
+                pass
+        self._held_mouse_buttons.clear()
 
     # ----------------- 4. 鼠标与 3D/2D 智能分流点击 API -----------------
     def _button_flags(self, button: str, is_down: bool) -> Tuple[int, int]:
@@ -360,12 +390,16 @@ class ForegroundDriver:
             return False
         if x >= 0 and y >= 0 and self.is_cursor_showing():
             self.move_Cursor_abs(hwnd, x, y, smooth=False)
-        flags, data = self._button_flags(button, is_down=True)
+        b = str(button).strip().lower()
+        flags, data = self._button_flags(b, is_down=True)
+        self._held_mouse_buttons.add(b)
         self._send_mouse_event(flags, 0, 0, data)
         return True
 
     def mouse_up(self, hwnd: Optional[int], x: int = -1, y: int = -1, button: str = "left") -> bool:
-        flags, data = self._button_flags(button, is_down=False)
+        b = str(button).strip().lower()
+        flags, data = self._button_flags(b, is_down=False)
+        self._held_mouse_buttons.discard(b)
         self._send_mouse_event(flags, 0, 0, data)
         return True
 
