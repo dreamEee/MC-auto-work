@@ -12,23 +12,36 @@ from ok import CannotFindException
 from ok.core.events import communicate
 import cv2
 
-from src import humanizer
+from src import cloud_compat, humanizer
 from src.foreground_driver import FOREGROUND_CONFIG, ForegroundDriver
 from src.Labels import Labels
+from src.game_launcher import wait_for_update_restart
 from src.scene.WWScene import WWScene
 
 logger = Logger.get_logger(__name__)
 number_re = re.compile(r'(\d+)')
 stamina_re = re.compile(r'(\d+)/(\d+)')
 LOGIN_TEXTS = ["登录", re.compile('Log|点击连接|Click to Connect', re.IGNORECASE), '登入']
-CONNECT_TEXT = re.compile(r'點擊連線|點擊連接|点击连接|Click\s+to\s+Connect', re.IGNORECASE)
+# OCR auto_simplify can turn 連線 and 連接 into 联线 and 联接.
+CONNECT_TEXT = re.compile(r'點擊連線|點擊連接|点击连接|点击联[线接]|Click\s+to\s+Connect', re.IGNORECASE)
 LOGIN_CLICK_SETTLE_TIME = 4  # seconds; keep below AutoLoginTask trigger_interval (5) so triggers don't overlap
+LOGIN_TIMEOUT = 600
+UPDATE_PROGRESS = re.compile(
+    r'正在(?:下[载載]|校[验驗]|[验驗][证證]|解[压壓]|更新|编译着色器|編譯著色器)|'
+    r'Downloading|Verifying (?:game files|resources)|Updating resources|Compiling shaders', re.IGNORECASE)
+UPDATE_ERROR = re.compile(
+    r'(?:下[载載]|更新|校[验驗]|[验驗][证證]|网络|網路).{0,12}(?:失[败敗]|错误|錯誤|异常|異常|超[时時])|'
+    r'(?:download|update|verification|network|connection).{0,20}(?:failed|error|timed out)|'
+    r'failed to (?:download|update|verify)', re.IGNORECASE)
+UPDATE_RESTART = re.compile(r'游戏即将重启|遊戲即將重啟|game (?:will|is about to) restart', re.IGNORECASE)
+UPDATE_CONFIRM = re.compile(r'^(确认|確認|确定|確定|Confirm|OK)$', re.IGNORECASE)
 RECHALLENGE_TEXT = re.compile(r'^\s*(?:重新挑战|重新挑戰|再次挑战|再次挑戰|Rechallenge)\s*$', re.IGNORECASE)
 # 云游戏网页弹窗, 如 【云服务错误：1020】检测到您已长时间未进行操作，已和服务器断开连接。
 # 1020 弹窗按钮是"退出游戏", 4012 只有"确定"; 两者都会回到云游戏首页。
 CLOUD_DISCONNECT_TEXTS = re.compile(r'云服务错误|服务器断开|断开连接')
 CLOUD_EXIT_GAME_TEXTS = re.compile(r'^(退出游戏|确定)$')
 CLOUD_RELOGIN_TIMEOUT = 600
+NOTIFICATION_RED = {'r': (150, 255), 'g': (0, 100), 'b': (0, 150)}
 f_white_color = {
     'r': (235, 255),  # Red range
     'g': (235, 255),  # Green range
@@ -39,10 +52,38 @@ WIDE_MODE_UI_SCALE = 0.75
 # 编队界面的判据。team_close 是可交互按钮, 鼠标悬停时会放大变形, 匹配分数掉到 0.62;
 # team_start_challenge 在同一帧不随悬停变化, 且下一步本来就要点它。
 TEAM_SCREEN_FEATURES = ('team_start_challenge', 'team_close')
+BOOK_SCROLL_X = 0.973
+BOOK_SCROLL_BOTTOM = 0.8806
+BOOK_VISIBLE_ROWS = 4
+
+
+def _login_window(task):
+    manager = task.executor.device_manager
+    device = manager.get_preferred_device()
+    if device and device['device'] == 'windows' and manager.hwnd_window:
+        return manager.hwnd_window.capture_target_signature[0]
+
+
+def _resume_login(task, old_hwnd):
+    task._update_hwnd = None
+    if not wait_for_update_restart(task, old_hwnd):
+        _login_timeout(task, True)
+    task._update_seen = True
+
+
+def _login_timeout(task, login_screen_visible):
+    # A nested DailyTask shares the outer scheduled task's executor. Let it
+    # report the failure and save its screenshot before quitting.
+    active_task = task.executor.current_task
+    if active_task is not None and active_task.exit_after_task:
+        task.executor.submit(communicate.quit.emit, name='quit after login timeout')
+    if login_screen_visible:
+        raise CannotFindException(task.tr('Timed out on the game login screen.'))
 
 
 class BaseWWTask(BaseTask):
     map_zoomed = False
+    _cloud_back_brake = None
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -704,7 +745,7 @@ class BaseWWTask(BaseTask):
         return False
 
     def check_for_monthly_card(self):
-        if self.should_check_monthly_card():
+        if not getattr(self, 'in_sleep_check', False) and self.should_check_monthly_card():
             start = time.time()
             logger.info(f'check_for_monthly_card start check')
             if self.in_combat():
@@ -994,6 +1035,17 @@ class BaseWWTask(BaseTask):
         return False, max_echo_count > 1
 
     def center_camera(self):
+        # Cloud game: clicking middle at (0.5, 0.5) first moves the CDP mouse to
+        # the centre; a pointer-locked cloud game reads that move as a camera
+        # turn, causing jumpy camera / wrong sensitivity. Use an in-place middle
+        # click (no move) when the setting is on.
+        if self.is_browser():
+            from src import cloud_input
+            # On stop the helper releases the button and re-raises, so we never
+            # fall back to a second original click.
+            if cloud_input.middle_click_in_place(self, down_time=0.2):
+                self.sleep(1)
+                return
         self.click(0.5, 0.5, down_time=0.2, key='middle')
         self.sleep(1)
 
@@ -1065,25 +1117,47 @@ class BaseWWTask(BaseTask):
         self.click(cancel, after_sleep=2)
         return cancel
 
+    def back(self, *args, after_sleep=0, returning_to_main=False, **kwargs):
+        if cloud_compat.compat_enabled() and self.is_browser():
+            if self._cloud_back_brake is None:
+                self._cloud_back_brake = cloud_compat.BackBrake()
+            brake = self._cloud_back_brake
+            if not brake.allow(returning_to_main):
+                if not brake.warned:
+                    self.log_warning(self.tr('Cloud ESC rate limit reached. Waiting before retrying.'))
+                    brake.warned = True
+                self.sleep(0.5)
+                return False
+        return super().back(*args, after_sleep=after_sleep, **kwargs)
+
     def ensure_main(self, esc=True, time_out=30):
+        if getattr(self, '_cloud_back_brake', None):
+            self._cloud_back_brake.start_return()
         self.info_set('current task', f'wait main esc={esc}')
         self.login_screen_visible = False
+        self._update_hwnd = None
         if not self.logged_in:
-            time_out = 600
-        if not self.wait_until(lambda: self.is_main(esc=esc), time_out=time_out, raise_if_not_found=False):
-            if not self.logged_in:
-                # A nested DailyTask shares the outer scheduled task's executor.
-                active_task = self.executor.current_task
-                if active_task is not None and active_task.exit_after_task:
-                    # Let the executor report the failure and save its screenshot first.
-                    self.executor.submit(communicate.quit.emit, name='quit after login timeout')
-                if self.login_screen_visible:
-                    raise CannotFindException(self.tr('Timed out on the game login screen.'))
-            raise Exception(self.tr('Please start in game world and in team!'))
+            time_out = LOGIN_TIMEOUT
+        # Finish each wait on an update frame so the framework never reports a
+        # timeout during an update. Once progress disappears, login has its full budget.
+        while True:
+            self._update_seen = False
+            if not self.wait_until(lambda: self.is_main(esc=esc) or self._update_seen,
+                                   time_out=time_out, raise_if_not_found=False):
+                if not self.logged_in:
+                    _login_timeout(self, self.login_screen_visible)
+                raise Exception(self.tr('Please start in game world and in team!'))
+            if not self._update_seen:
+                break
         self.sleep(0.5)
         self.info_set('current task', f'in main esc={esc}')
 
     def is_main(self, esc=True):
+        # An update can also close the client without a confirmation dialog.
+        old_hwnd = getattr(self, '_update_hwnd', None)
+        if old_hwnd and not self.logged_in and _login_window(self) != old_hwnd:
+            _resume_login(self, old_hwnd)
+            return False
         if self.in_team_and_world():
             self.logged_in = True
             if self.in_realm():
@@ -1097,7 +1171,7 @@ class BaseWWTask(BaseTask):
             return self.in_team_and_world()
         if esc:
             self.log_debug('main esc')
-            self.back(after_sleep=2)
+            self.back(after_sleep=2, returning_to_main=True)
             return False
 
     def find_cloud_disconnect(self):
@@ -1136,6 +1210,32 @@ class BaseWWTask(BaseTask):
                 return False
             texts = self.ocr(log=self.debug)
 
+            if self.find_boxes(texts, match=UPDATE_RESTART):
+                self.login_screen_visible = True
+                confirm = self.find_boxes(texts, match=UPDATE_CONFIRM)
+                if not confirm:
+                    return False
+                self.log_info(self.tr('Game update completed; the game will restart'))
+                old_hwnd = _login_window(self)
+                if self.click(confirm) and old_hwnd:
+                    _resume_login(self, old_hwnd)
+                return False
+            # An error dialog can leave the download bar visible underneath.
+            if self.find_boxes(texts, match=UPDATE_ERROR):
+                self.login_screen_visible = True
+                self.sleep(3)
+                return False
+            if progress := self.find_boxes(texts, match=UPDATE_PROGRESS):
+                self.login_screen_visible = True
+                now = time.monotonic()
+                if now >= getattr(self, '_next_update_log', 0):
+                    logger.info(f'Waiting for game update: {progress[0].name}')
+                    self._next_update_log = now + 60
+                self._update_seen = True
+                self._update_hwnd = _login_window(self)
+                self.sleep(3)
+                return False
+
             login_box = self.box_of_screen(0.3, 0.3, 0.7, 0.7, hcenter=True, vcenter=True)
             if login := self.find_boxes(texts,
                                         boundary=login_box,
@@ -1160,15 +1260,6 @@ class BaseWWTask(BaseTask):
                     self.click(agree, after_sleep=1)
                     self.log_info(self.tr('Click the Agree button!'))
                 return False
-            if self.find_boxes(texts, match=[re.compile("游戏即将重启"), re.compile('遊戲即將重啟')]):
-                self.sleep(0.2)
-                self.log_info(self.tr('Game update completed; the game will restart'))
-                self.click(self.find_boxes(texts, match=["确认", "確認"]), after_sleep=60)
-                result = self.start_device()
-                self.log_info(self.tr('start_device end {result}').format(result=result))
-                self.sleep(30)
-                return False
-
             if start := self.find_boxes(texts, boundary='bottom_right', match=["开始游戏", re.compile("进入游戏")]):
                 if not self.find_boxes(texts, boundary='bottom_right', match=LOGIN_TEXTS):
                     self.click(start)
@@ -1178,6 +1269,9 @@ class BaseWWTask(BaseTask):
                 if boxes := self.find_boxes(texts, boundary=self.box_of_screen(0.37, 0.63, 0.63, 0.99, hcenter=True,
                                                                                vcenter=True)):
                     self.login_screen_visible = bool(self.find_boxes(boxes, match=CONNECT_TEXT))
+                    # The side template may also match a HUD icon. Never click unrelated lower text.
+                    if not self.login_screen_visible:
+                        return False
                     self.log_info(self.tr('wait_login {switch_login} {boxes}').format(switch_login=switch_login, boxes=boxes))
                     self.click_relative(0.503, 0.926, hcenter=True, vcenter=True, after_sleep=3)
                     return False
@@ -1373,6 +1467,40 @@ class BaseWWTask(BaseTask):
             return 'zh_TW'
         return 'unknown_lang'
 
+    def redeem_codes_once(self, claim_mail=False):
+        """Redeem the hard-coded livestream codes once per account (UID) while they are valid."""
+        from src.task.redeem_codes import codes_active
+        if not codes_active():
+            return False
+        from src.task.RedeemCodeTask import RedeemCodeTask
+        redeem_task = self.get_task_by_class(RedeemCodeTask)
+        return redeem_task.redeem_if_needed(claim_mail) if redeem_task else False
+
+    def claim_mail(self, only_if_new=False):
+        self.info_set('current task', 'claim mail')
+        self.back(after_sleep=1.5)
+        # The new terminal added a clock in the old mail slot. The envelope
+        # has a solid white base, while the clock is hollow.
+        for x in (0.573, 0.64):
+            base = self.box_of_screen(x - 0.01, 0.962, x + 0.01, 0.972)
+            if self.calculate_color_percentage(f_white_color, base) < 0.65:
+                continue
+            # Claim All remains enabled even with no attachments left.
+            badge = self.box_of_screen(x + 0.011, 0.93, x + 0.02, 0.945)
+            if only_if_new and self.calculate_color_percentage(NOTIFICATION_RED, badge) < 0.12:
+                break
+            self.click(x, 0.958, after_sleep=1.2)
+            # The adjacent button deletes read mail. Require the exact label
+            # and a lit button before claiming any attachments.
+            buttons = self.ocr(0.03, 0.87, 0.21, 0.96, log=False, match=re.compile(
+                r'^(全部[领領]取|一[键鍵][领領]取|Claim\s*All|Collect\s*All|一括受取|すべて受け取る|'
+                r'모두\s*받기|Reclamar todo)$', re.I))
+            if len(buttons) == 1 and self.calculate_color_percentage(
+                    f_white_color, self.box_of_screen(0.07, 0.91, 0.086, 0.925)) > 0.6:
+                self.click(buttons[0], after_sleep=1.5)
+            break
+        self.ensure_main(time_out=20)
+
     def open_esc_menu(self):
         self.send_key_down('alt')
         self.sleep(0.05)
@@ -1403,7 +1531,7 @@ class BaseWWTask(BaseTask):
             raise Exception(self.tr('unknown_lang {name}').format(name=name))
         self.click_relative(x, y, after_sleep=after_sleep, name=name)
 
-    def openF2Book(self, feature="gray_book_all_monsters"):
+    def openF2Book(self, feature="gray_book_all_monsters", *, select_tab=True):
         if hasattr(self, 'reset_to_false'):
             self.reset_to_false('opening book')
         self.ensure_main()
@@ -1425,7 +1553,8 @@ class BaseWWTask(BaseTask):
             self.log_error(self.tr("can't find gray_book_boss, make sure f2 is the hotkey for book"), notify=True)
             raise Exception(self.tr("can't find gray_book_boss, make sure f2 is the hotkey for book"))
         self.sleep(2)
-        self.click_box(gray_book_boss, after_sleep=1.5)
+        if select_tab:
+            self.click_box(gray_book_boss, after_sleep=1.5)
         return gray_book_boss
 
     def click_traval_button(self):
@@ -1450,11 +1579,11 @@ class BaseWWTask(BaseTask):
                 return True
 
     def click_confirm(self, timeout=1):
-        self.wait_click_feature(
+        return self.wait_click_feature(
             ['confirm_btn_hcenter_vcenter', 'confirm_btn_highlight_hcenter_vcenter'],
             relative_x=-1, raise_if_not_found=False,
             threshold=0.6,
-            time_out=1)
+            time_out=timeout)
 
     def click_skip_dialog_confirm(self):
         skip_dialog_confirm = self.find_one(
@@ -1540,6 +1669,52 @@ class BaseWWTask(BaseTask):
         self.draw_boxes(boxes=bar, color="red")
         return bar.y / self.height
 
+    def _book_proceed_buttons(self, frame=None):
+        buttons = self.find_feature('boss_proceed', box=self.box_of_screen(0.9113, 0.229, 0.9613, 0.861),
+                                    threshold=0.8, frame=frame)
+        return sorted(buttons, key=lambda button: button.y)
+
+    def _first_scroll_target(self, serial_number, scroll_y, item_h):
+        # The first scroll can leave row four at the bottom, or expose a row
+        # beyond the requested one. Track the last visible title across frames.
+        frame = self.frame
+        if frame is None:
+            return None
+        buttons = self._book_proceed_buttons(frame)
+        if len(buttons) < BOOK_VISIBLE_ROWS:
+            return None
+        centers = [b.y + b.height // 2 for b in buttons]
+        gaps = np.diff(centers)
+        pitch = float(np.median(gaps))
+        if pitch < frame.shape[0] * 0.08 or np.any(abs(gaps - pitch) > pitch * 0.2):
+            return None
+        if serial_number <= len(buttons):
+            return buttons[serial_number - 1]
+
+        height, width = frame.shape[:2]
+        left, right = int(width * 0.39), int(width * 0.68)
+        radius = int(pitch * 0.32)
+        anchor = centers[-1]
+        title = frame[anchor - radius:anchor + radius, left:right].copy()
+        for adjustment in (0, 0.55, 1.1):
+            self.click(BOOK_SCROLL_X, min(scroll_y + adjustment * item_h, BOOK_SCROLL_BOTTOM), after_sleep=1)
+            frame = self.frame
+            if frame is None or frame.shape[:2] != (height, width):
+                return None
+            top = int(height * 0.19)
+            strip = frame[top:anchor + radius, left:right]
+            scores = cv2.matchTemplate(strip, title, cv2.TM_CCOEFF_NORMED)[:, 0]
+            peak = int(scores.argmax())
+            other_rows = np.abs(np.arange(len(scores)) - peak) > pitch / 2
+            if scores[peak] < 0.8 or np.any(scores[other_rows] > scores[peak] - 0.05):
+                return None
+            expected = top + peak + radius + (serial_number - len(buttons)) * pitch
+            matches = [b for b in self._book_proceed_buttons(frame)
+                       if abs(b.y + b.height // 2 - expected) < pitch * 0.25]
+            if len(matches) == 1:
+                return matches[0]
+        return None
+
     def click_on_book_target(self, serial_number: int, total_number: int, structure: list[int] = None):
         def get_cross_count(structure, sn):
             current_sum = 0
@@ -1553,56 +1728,35 @@ class BaseWWTask(BaseTask):
             return cross_count
 
         self.sleep(0.5)
-        bar_bottom = 0.8806
-        bar_x = 0.9730
+        if not 1 <= serial_number <= total_number:
+            raise IndexError(self.tr('Index out of range, max is {total_number}').format(total_number=total_number))
         header_h = 0.028  # calibrated header height (~40px @1440), replaces separator=0.01
-        cross_count = 0
-        container_max_rows = 4
-        target_index = -1
-
         bar_top = self._find_book_scroll_top()
-
-        if serial_number <= container_max_rows:
-            target_index = serial_number - 1
-        else:
-            calib_cross = get_cross_count(structure, serial_number) if structure else 0
-            calib_container_h = (bar_bottom - bar_top - (len(structure) - 1) * header_h) if structure else (
-                        bar_bottom - bar_top)
-            calib_item_h = calib_container_h / total_number if total_number else 0
-            calib_y = min(bar_top + calib_item_h * serial_number + calib_cross * header_h, bar_bottom)
-            to_click_y = calib_y
-            item_h = calib_item_h
-            self.click(bar_x, to_click_y, after_sleep=1)
-        btns = self.find_feature('boss_proceed', box=self.box_of_screen(0.9113, 0.229, 0.9613, 0.861), threshold=0.8)
-        # adaptive retry: closed-loop correction for residual underscroll (found 3/4 with low max_y)
-        if not target_index > -1 and btns and len(btns) in (3, 4) and structure and serial_number > container_max_rows:
-            max_y = max(b.y / self.height for b in btns)
-            if max_y < 0.73:
-                retry_y = min(to_click_y + item_h * 0.55, bar_bottom) if 'item_h' in locals() and item_h else min(
-                    to_click_y + 0.018, bar_bottom)
-                self.click(bar_x, retry_y, after_sleep=1)
-                btns = self.find_feature('boss_proceed', box=self.box_of_screen(0.9113, 0.229, 0.9613, 0.861),
-                                         threshold=0.8)
-        if not btns:
-            raise Exception(self.tr("can't find boss_proceed"))
-        if target_index > -1:
-            if target_index < len(btns):
-                target = btns[target_index]
-            else:
-                # Fallback: not enough visible rows, scroll with calibrated header
-                calib_cross2 = get_cross_count(structure, serial_number) if structure else 0
-                calib_h2 = (bar_bottom - bar_top - (len(structure) - 1) * header_h) if structure else (
-                            bar_bottom - bar_top)
-                calib_y2 = min(bar_top + (calib_h2 / total_number) * serial_number + calib_cross2 * header_h,
-                               bar_bottom) if total_number else bar_bottom
-                self.click(bar_x, calib_y2, after_sleep=1)
-                btns = self.find_feature('boss_proceed', box=self.box_of_screen(0.9113, 0.229, 0.9613, 0.861),
-                                         threshold=0.8)
-                if not btns:
-                    raise Exception(self.tr("can't find boss_proceed after scroll"))
-                target = max(btns, key=lambda box: box.y)
-        else:
-            target = max(btns, key=lambda box: box.y)
+        cross = get_cross_count(structure, serial_number) if structure else 0
+        headers = len(structure) - 1 if structure else 0
+        item_h = (BOOK_SCROLL_BOTTOM - bar_top - headers * header_h) / total_number
+        scroll_y = min(bar_top + item_h * serial_number + cross * header_h, BOOK_SCROLL_BOTTOM)
+        target = None
+        if serial_number <= BOOK_VISIBLE_ROWS:
+            buttons = self._book_proceed_buttons()
+            if serial_number <= len(buttons):
+                target = buttons[serial_number - 1]
+        # Only the first two off-screen rows in a continuous section have
+        # predictable spacing and overlap with the initial viewport.
+        elif serial_number <= BOOK_VISIBLE_ROWS + 2 and not cross:
+            target = self._first_scroll_target(serial_number, scroll_y, item_h)
+            if target is None:
+                raise Exception(self.tr("can't find boss_proceed after scroll"))
+        if target is None:
+            self.click(BOOK_SCROLL_X, scroll_y, after_sleep=1)
+            buttons = self._book_proceed_buttons()
+            if (serial_number > BOOK_VISIBLE_ROWS and structure and len(buttons) in (3, 4)
+                    and buttons[-1].y / self.height < 0.73):
+                self.click(BOOK_SCROLL_X, min(scroll_y + item_h * 0.55, BOOK_SCROLL_BOTTOM), after_sleep=1)
+                buttons = self._book_proceed_buttons()
+            if not buttons:
+                raise Exception(self.tr("can't find boss_proceed"))
+            target = buttons[-1]
         self.draw_boxes(boxes=target, color="red")
         self.click(target, after_sleep=1)
         feature = self.wait_feature(['fast_travel_custom', 'gray_teleport', 'remove_custom', *TEAM_SCREEN_FEATURES],
@@ -1667,6 +1821,10 @@ def calculate_angle_clockwise(box1, box2):
 
 lower_white = np.array([244, 244, 244], dtype=np.uint8)
 lower_white_none_inclusive = np.array([240, 240, 240], dtype=np.uint8)
+# 技能图标冷却时整体压暗, CD 数字从纯白降到约 137 灰度(半透明白)。
+# 近白阈值(240)会把它们和背景一起抹掉, 于是 CD 读成 0、技能被误判为可用而空按。
+# 120 既能取到这种灰白数字, 实测又不会把普通暗背景误判成文字。
+lower_dim_text = np.array([120, 120, 120], dtype=np.uint8)
 upper_white = np.array([255, 255, 255], dtype=np.uint8)
 black = np.array([0, 0, 0], dtype=np.uint8)
 
@@ -1681,6 +1839,19 @@ def isolate_white_text_to_black(cv_image):
         Black and white image (NumPy array), where matches are black.
     """
     match_mask = cv2.inRange(cv_image, black, lower_white_none_inclusive)
+    output_image = cv2.cvtColor(match_mask, cv2.COLOR_GRAY2BGR)
+
+    return output_image
+
+
+def isolate_dim_text_to_black(cv_image):
+    """CD 数字处于"冷却暗态"时的前处理。
+
+    技能图标冷却时会被整体压暗, 数字化成约 137 灰度的半透明白;
+    近白阈值(240)会把它们和背景一起抹掉, 于是 CD 读成 0、技能被误判为可用。
+    这里把 >120 的像素当文字, 只用于近白阈值一个数字都读不到的情况。
+    """
+    match_mask = cv2.inRange(cv_image, black, lower_dim_text)
     output_image = cv2.cvtColor(match_mask, cv2.COLOR_GRAY2BGR)
 
     return output_image

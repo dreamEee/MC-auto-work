@@ -1,6 +1,7 @@
 import os
 import re
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import cv2
@@ -442,17 +443,18 @@ class DeviceManager:
             imei = self.config.get("preferred")
         preferred = self.device_dict.get(imei)
         if preferred is None:
-            if len(self.device_dict) > 0:
-                connected_device = None
-                for device in self.device_dict.values():
-                    if device.get('connected') or connected_device is None:
-                        connected_device = device
-                logger.info(f'first start use first or connected device {connected_device}')
-                preferred = connected_device
-                imei = preferred['imei']
-            else:
-                logger.warning(f'no devices')
+            if not self.device_dict:
+                logger.warning('no devices')
                 return
+            # Window refresh can reinsert the PC placeholder after other entries.
+            # Keep it as the fallback for a lost HWND unless a device is connected.
+            if isinstance(imei, str) and imei.startswith('pc_'):
+                preferred = self.device_dict.get('pc')
+            for device in self.device_dict.values():
+                if device.get('connected') or preferred is None:
+                    preferred = device
+            imei = preferred['imei']
+            logger.info(f'fallback device {preferred}')
         if self.config.get("preferred") != imei:
             logger.info(f'preferred device did change {imei}')
             self.config["preferred"] = imei
@@ -657,6 +659,33 @@ class DeviceManager:
 
     def start(self):
         self.handler.post(self.do_start, remove_existing=True, skip_if_running=True)
+
+    def _sync_start(self, timeout=10.0):
+        handler = getattr(self, 'handler', None)
+        if handler is None or getattr(handler, 'thread', None) is threading.current_thread():
+            self.do_start()
+            return
+        done = threading.Event()
+
+        def _run():
+            try:
+                self.do_start()
+            finally:
+                done.set()
+
+        if not handler.post(_run):
+            self.do_start()
+            return
+        deadline = time.monotonic() + timeout
+        while not done.is_set() and not self.exit_event.is_set():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                logger.warning('_sync_start timed out waiting for do_start')
+                break
+            done.wait(timeout=min(0.1, remaining))
+
+    def uses_child_session(self):
+        return False
 
     def get_local_overlay_source(self):
         """Return the local Win32 capture window for overlay attachment, or None."""
@@ -920,6 +949,8 @@ class DeviceManager:
             elif 'capture' in win_config:
                 self.set_capture(win_config['capture'])
 
+            self._sync_start()
+
             if 'resolution' in win_config:
                 resolution = win_config['resolution']
                 if getattr(self, 'hwnd_window', None):
@@ -1037,6 +1068,8 @@ class DeviceManager:
                 self.set_capture(win_config['capture_method'])
             else:
                 self.set_capture('windows')
+
+            self._sync_start()
                 
             if 'resolution' in win_config:
                 resolution = win_config['resolution']

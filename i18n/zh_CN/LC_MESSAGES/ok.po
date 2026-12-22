@@ -1879,14 +1879,6 @@ msgstr "为每个账号分别配置任务。关闭时执行原有多账号每日
 msgid "Edit account order, enabled accounts, tasks and task settings."
 msgstr "编辑账号顺序、启用状态、执行任务及任务配置。"
 
-msgid "Rahai Blocks (Score Mode)"
-msgstr "拉海洛方块（积分模式）"
-
-msgid ""
-"Open the score board before starting. Keep the PC game in the foreground "
-"while the task plays."
-msgstr "启动前打开积分棋盘。运行时请将电脑端游戏保持在前台。"
-
 #: src/task/CultivationTask.py
 msgid "Combat exceeded {seconds} seconds. Stopped. Check the team and retry."
 msgstr "战斗超过 {seconds} 秒。已停止，请检查队伍后重试。"
@@ -2227,3 +2219,89 @@ msgstr "声骸箱子流程结束后返回大世界失败：{error}"
 #: src/task/DailyTask.py
 msgid "Cultivation Target requires Simplified Chinese; farming Tacet Suppression instead."
 msgstr "培养目标仅支持简体中文，改为刷无音区。"
+
+msgid "🎁 4.0 Livestream Code Redemption"
+msgstr "🎁 4.0前瞻兑换码"
+
+msgid "Redeem the 4.0 livestream codes NEWFEDERATION, CHAPTEROFTHEYEAR and MECHREADY and claim the mail rewards. The Daily Task also runs this once per account until the codes expire."
+msgstr "兑换4.0前瞻兑换码 NEWFEDERATION、CHAPTEROFTHEYEAR、MECHREADY 并领取邮件奖励。兑换码过期前，日常一条龙也会为每个账号执行一次。"
+
+msgid "Code redemption failed"
+msgstr "兑换码兑换失败"
+
+msgid "Redemption codes have expired"
+msgstr "兑换码已过期"
+
+msgid "Redeem codes: {results}"
+msgstr "兑换结果：{results}"
+
+msgid "Redemption code dialog did not open"
+msgstr "兑换码窗口未打开"
+
+msgid "Cloud Game"
+msgstr "云游戏"
+
+msgid "Compat Mode"
+msgstr "兼容模式"
+
+msgid "Screen Resolution"
+msgstr "画面分辨率"
+
+msgid ""
+"Limit cloud ESC presses to 5 per 10 seconds and 3 per 15 seconds while "
+"returning to the main screen."
+msgstr "云游戏每 10 秒最多按 5 次 ESC。返回主界面时，每 15 秒最多按 3 次。"
+
+msgid "Browser viewport size. Restart OK-WW to apply."
+msgstr "浏览器显示区域大小。重启 OK-WW 后生效。"
+
+msgid "Cloud ESC rate limit reached. Waiting before retrying."
+msgstr "云游戏 ESC 按键过于频繁，稍后重试。"
+
+msgid "Nightmare Nest retry limit reached. Skipping this nest for this run."
+msgstr "梦魇巢穴重试次数已达上限，本次跳过该巢穴。"
+
+msgid "Enable Cloud Game"
+msgstr "启用云游戏"
+
+msgid "Turn off to remove the browser from the device list. Restart OK-WW to apply."
+msgstr "关闭后，设备列表中将不再显示浏览器。重启 OK-WW 后生效。"
+
+msgid "Alternate Substats"
+msgstr "备选有效词条"
+
+msgid "Optional second group. Either group must meet the same rules on its own."
+msgstr "可选的第二组有效词条。两组分别判断，任一组达标即可保留。"
+
+msgid "The map opened instead of the challenge. Check the cultivation target."
+msgstr "打开了地图，未进入挑战。请检查培养目标。"
+
+msgid "Battle Pass page not detected. Skipping rewards."
+msgstr "未识别到先约电台页面，跳过奖励领取。"
+
+msgid "Daily tasks finished. Battle Pass rewards skipped because the page was not detected."
+msgstr "每日任务已结束。未识别到先约电台页面，已跳过奖励领取。"
+
+msgid "Could not verify the Rechallenge button. Stopped."
+msgstr "未能确认「重新挑战」按钮，已停止。"
+
+msgid "Rechallenge did not finish loading. Stopped."
+msgstr "重新挑战加载超时，已停止。"
+
+msgid "Hide System Cursor"
+msgstr "隐藏系统光标"
+
+msgid "Middle Click Without Moving"
+msgstr "原地点击中键"
+
+msgid "Hide the pointer over the cloud game until you switch devices or disable this option."
+msgstr "在云游戏页面隐藏光标。切换设备或关闭此选项后恢复显示。"
+
+msgid "Keep the pointer in place when centering the camera in cloud games."
+msgstr "在云游戏中重置视角时，保持鼠标指针位置不变。"
+
+msgid "Claim Version Rewards"
+msgstr "领取版本奖励"
+
+msgid "Check event gifts and collect all mail attachments at the start of each run."
+msgstr "每次开始日常任务时，检查并领取签到等活动赠礼和全部邮件附件。"

@@ -12,7 +12,7 @@ from src.char import BaseChar
 from src.char.BaseChar import SwitchPriority, dot_color  # noqa
 from src.char.CharFactory import apply_team_char_classes, get_char_by_pos
 from src.combat.CombatCheck import CombatCheck
-from src.task.BaseWWTask import isolate_white_text_to_black, binarize_for_matching
+from src.task.BaseWWTask import isolate_white_text_to_black, isolate_dim_text_to_black, binarize_for_matching
 
 logger = Logger.get_logger(__name__)
 cd_regex = re.compile(r'\d{1,2}\.\d')
@@ -49,6 +49,11 @@ class BaseCombatTask(CombatCheck):
     owns_switch_healer_config = False
     """基础战斗任务类，封装了游戏"鸣潮"中角色自动化操作的通用逻辑。"""
     CD_OCR_REFERENCE_ASPECT_RATIO = 16 / 9
+    CD_OCR_SLOTS = (
+        ('resonance', 0.82, 0.86),
+        ('echo', 0.86, 0.91),
+        ('liberation', 0.91, 0.97),
+    )
     hot_key_verified = False  # 热键是否已验证
     freeze_durations = []  # 记录冻结/卡肉的持续时间
 
@@ -164,18 +169,65 @@ class BaseCombatTask(CombatCheck):
         cds['liberation'] = 0
         cds['echo'] = 0
         cd_x = self._cd_ocr_relative_x
-        texts = self.ocr(cd_x(0.82), 0.86, cd_x(0.97), 0.93,
-                         frame_processor=isolate_white_text_to_black, match=cd_regex)
+        texts = self._cd_ocr_text(cd_x(0.82), 0.86, cd_x(0.97), 0.93)
+        resonance_boundary = self.width_of_screen(cd_x(0.86))
+        liberation_boundary = self.width_of_screen(cd_x(0.91))
+        crossed_slots = set()
         for text in texts:
+            left = text.x
+            right = left + max(0, getattr(text, 'width', 0))
+            if left < resonance_boundary < right or left < liberation_boundary < right:
+                for slot_name, slot_x1, slot_x2 in self.CD_OCR_SLOTS:
+                    if left < self.width_of_screen(cd_x(slot_x2)) and right > self.width_of_screen(cd_x(slot_x1)):
+                        crossed_slots.add(slot_name)
+                continue
             cd = convert_cd(text)
-            if text.x < self.width_of_screen(cd_x(0.86)):
+            if left < resonance_boundary:
                 cds['resonance'] = cd
-            elif text.x > self.width_of_screen(cd_x(0.91)):
+            elif left > liberation_boundary:
                 cds['liberation'] = cd
             else:
                 cds['echo'] = cd
+        slot_processor = (
+            isolate_dim_text_to_black
+            if getattr(self, '_cd_dim_text', False)
+            else isolate_white_text_to_black
+        )
+        for slot_name, slot_x1, slot_x2 in self.CD_OCR_SLOTS:
+            if slot_name not in crossed_slots:
+                continue
+            slot_texts = self.ocr(cd_x(slot_x1), 0.86, cd_x(slot_x2), 0.93,
+                                  frame_processor=slot_processor, match=cd_regex)
+            if slot_texts:
+                cds[slot_name] = convert_cd(slot_texts[0])
         self.scene.cd_refreshed = True
         self.log_debug(f'cd refreshed: {cds} {time.time() - cds["time"]}')
+
+    def _cd_ocr_text(self, x1, y1, x2, y2):
+        """读取 CD 数字: 先按近白阈值, 一个数字都没有时再按暗态阈值补读。
+
+        技能图标冷却时会被整体压暗, CD 数字从纯白降到约 137 灰度(半透明白);
+        近白阈值(240)会把它们和背景一起抹掉, 于是 CD 读成 0、技能被误判为可用
+        而空按。命中暗态后记住状态, 稳态下每帧仍然只做一次 OCR。
+        """
+        dim = getattr(self, '_cd_dim_text', False)
+        if dim:
+            texts = self.ocr(x1, y1, x2, y2,
+                             frame_processor=isolate_dim_text_to_black, match=cd_regex)
+            if texts:
+                return texts
+            self._cd_dim_text = False
+            return self.ocr(x1, y1, x2, y2,
+                            frame_processor=isolate_white_text_to_black, match=cd_regex)
+        texts = self.ocr(x1, y1, x2, y2,
+                         frame_processor=isolate_white_text_to_black, match=cd_regex)
+        if texts:
+            return texts
+        dim_texts = self.ocr(x1, y1, x2, y2,
+                             frame_processor=isolate_dim_text_to_black, match=cd_regex)
+        if dim_texts:
+            self._cd_dim_text = True
+        return dim_texts
 
     def _cd_ocr_relative_x(self, x):
         """Translate a 16:9 HUD x-coordinate to the current screen width.
@@ -250,31 +302,36 @@ class BaseCombatTask(CombatCheck):
 
         不再依赖已被移除的 go_to_tower。改用 F2 图鉴搜索对应语言的目标名称后点"探测"，
         游戏会把地图定位到固定位置，从该位置寻找传送点回血，结果稳定可复现。
-        只点一次"探测"，等待地图打开后再操作，防止二次点击误触地图上的传送图标。
-        前提：调用前已回到大世界 (副本内死亡需先退本)。
+        每次打开图鉴只点一次"探测"，未确认地图打开时，从大世界重新打开图鉴再试一次。
         """
-        # 退本后可能仍在加载黑屏, 给足超时等待真正回到大世界 (原 go_to_tower 用 80s)
-        self.ensure_main(time_out=120)
-        # ① F2 图鉴 → 全部怪物 → 搜索对应语言的无冠者
-        gray_book = self.openF2Book("gray_book_all_monsters")
-        self.click_box(gray_book, after_sleep=1)
-        self.click(0.13, 0.14, after_sleep=0.5)  # 搜索图标
-        self.input_text(self.get_revive_search_boss_name())
-        self.sleep(0.3)
-        self.click(0.20, 0.14, after_sleep=0.3)  # 点搜索框确保焦点
-        self.send_key('enter', after_sleep=0.5)  # 回车确认搜索, 刷新结果列表
-        self.click(0.13, 0.24, after_sleep=0.5)  # 选中第一条结果
-        # ② 点"探测"打开地图并定位到目标 boss (只点一次, 避免地图打开后误触传送点)
-        self.click(0.89, 0.92, after_sleep=1)
-        # ③ 等待地图打开 (检测地图传送点), 若未打开则补点一次兜底
-        if not self.wait_until(lambda: self.find_best_match_in_box(
-                self.box_of_screen(0.1, 0.1, 0.9, 0.9),
-                ['map_way_point', 'map_way_point_big'], 0.6) is not None,
-                               time_out=4, raise_if_not_found=False):
-            logger.warning('revive_at_tower_and_heal: map not opened, retry探测')
+        for _ in range(2):
+            # The party HUD can remain visible inside a timed instance during revival.
+            self.ensure_main(time_out=120)
+            if not self.wait_until(lambda: self.in_world() and not self.find_one(
+                    'revive_confirm_hcenter_vcenter', threshold=0.8), time_out=20, raise_if_not_found=False):
+                logger.warning('Open world not detected after revival')
+                continue
+            gray_book = self.openF2Book("gray_book_all_monsters", select_tab=False)
+            # Both the HUD and the revive item dialog can match the guide tab (#1900).
+            if self.in_team_and_world() or self.find_one('revive_confirm_hcenter_vcenter', threshold=0.8):
+                logger.warning('Party HUD or revive prompt still visible after opening the guide')
+                continue
+            self.click_box(gray_book, after_sleep=1.5)
+            self.click(0.13, 0.14, after_sleep=0.5)  # 搜索图标
+            self.input_text(self.get_revive_search_boss_name())
+            self.sleep(0.3)
+            self.click(0.20, 0.14, after_sleep=0.3)  # 点搜索框确保焦点
+            self.send_key('enter', after_sleep=0.5)
+            self.click(0.13, 0.24, after_sleep=0.5)  # 选中第一条结果
             self.click(0.89, 0.92, after_sleep=1)
-        # ④ 在已打开的地图上找最近传送点回血
-        self._travel_to_nearest_waypoint()
+            if self.wait_until(lambda: self.find_best_match_in_box(
+                    self.box_of_screen(0.1, 0.1, 0.9, 0.9),
+                    ['map_way_point', 'map_way_point_big'], 0.6) is not None,
+                    time_out=4, raise_if_not_found=False):
+                self._travel_to_nearest_waypoint()
+                return
+            logger.warning('No waypoint detected after opening the map from the guide')
+        raise RuntimeError(self.tr('Can not find a teleport to heal'))
 
     def teleport_to_heal(self):
         """按 M 开图, 就近找传送点回血 (供 FarmEchoTask 在 boss 点使用)。"""
@@ -290,11 +347,16 @@ class BaseCombatTask(CombatCheck):
         self.sleep(2)
         area = self.box_of_screen(0.1, 0.1, 0.9, 0.9)
         teleports = []
-        for name in ('map_way_point', 'map_way_point_big'):
-            for box in self.find_feature(name, box=area, threshold=0.6):
-                if all(abs(box.x - other.x) > 30 or abs(box.y - other.y) > 30
-                       for other in teleports):
-                    teleports.append(box)
+        for scan in range(3):
+            if scan:
+                self.sleep(1)
+            for name in ('map_way_point', 'map_way_point_big'):
+                for box in self.find_feature(name, box=area, threshold=0.6):
+                    if all(abs(box.x - other.x) > 30 or abs(box.y - other.y) > 30
+                           for other in teleports):
+                        teleports.append(box)
+            if teleports:
+                break
         if not teleports:
             raise RuntimeError(self.tr('Can not find a teleport to heal'))
         center_x, center_y = self.width / 2, self.height / 2
@@ -322,7 +384,7 @@ class BaseCombatTask(CombatCheck):
             exception_type (Exception, optional): 要抛出的异常类型。默认为 NotInCombatException。
         """
         exception_type = None
-        logger.error(message)
+        logger.info(message)
         if self.wait_feature('revive_confirm_hcenter_vcenter', threshold=0.8, time_out=2):
             self.log_info(self.tr('raise_not_in_combat char dead'))
             if self.reset_to_false(reason=message):

@@ -169,10 +169,27 @@ class CommunicateHandler(logging.Handler):
         super().__init__()
         from ok.core.events import communicate
         self.communicate = communicate
+        self.failure_handler = None
+        self._reported_failure = False
 
     def emit(self, record):
-        log_message = self.format(record)
-        self.communicate.log.emit(record.levelno, log_message)
+        try:
+            log_message = self.format(record)
+            self.communicate.log.emit(record.levelno, log_message)
+        except Exception as error:
+            if self._reported_failure:
+                return
+            self._reported_failure = True
+            if self.failure_handler is not None:
+                notice = logging.LogRecord(
+                    "ok", logging.WARNING, __file__, 0,
+                    "UI log delivery failed (%s); file logging remains active",
+                    (type(error).__name__,), None,
+                )
+                try:
+                    self.failure_handler.handle(notice)
+                except Exception:
+                    pass
 
 
 def config_logger(config=None, name='app'):
@@ -243,6 +260,7 @@ def config_logger(config=None, name='app'):
                                     backupCount=7, encoding='utf-8')
     _file_handler.setFormatter(_ok_log_formatter)
     _file_handler.setLevel(logging.DEBUG)
+    communicate_handler.failure_handler = _file_handler
 
     os.makedirs("logs", exist_ok=True)
 
