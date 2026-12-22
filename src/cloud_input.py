@@ -42,7 +42,12 @@ REMOVE_CURSOR_JS = """() => {
 
 
 def _enabled(key):
-    settings = og.global_config.get_config('Cloud Game') if og.global_config else {}
+    if not og.global_config:
+        return True
+    try:
+        settings = og.global_config.get_config('Cloud Game') or {}
+    except RuntimeError:
+        return False
     return settings.get(key, True)
 
 

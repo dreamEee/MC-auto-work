@@ -51,6 +51,18 @@ class TestCombatFreezeGuards(unittest.TestCase):
         # Expect key_down('f'), mouse_down('left'), key_up('f'), mouse_up('left')
         self.assertEqual(len(dispatched), 4)
 
+    def test_cloud_helpers_tolerate_missing_cloud_game_global_config(self):
+        from ok import og
+        from src import cloud_compat, cloud_input
+
+        class MissingCloudConfig:
+            def get_config(self, option):
+                raise RuntimeError(f'Can not find global config {option}')
+
+        with patch.object(og, 'global_config', MissingCloudConfig()):
+            self.assertFalse(cloud_compat.compat_enabled())
+            self.assertFalse(cloud_input._enabled('Hide System Cursor'))
+
 
 if __name__ == '__main__':
     unittest.main()

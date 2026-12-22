@@ -1118,7 +1118,7 @@ class BaseWWTask(BaseTask):
         return cancel
 
     def back(self, *args, after_sleep=0, returning_to_main=False, **kwargs):
-        if cloud_compat.compat_enabled() and self.is_browser():
+        if self.is_browser() and cloud_compat.compat_enabled():
             if self._cloud_back_brake is None:
                 self._cloud_back_brake = cloud_compat.BackBrake()
             brake = self._cloud_back_brake

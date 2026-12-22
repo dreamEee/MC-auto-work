@@ -14,7 +14,10 @@ RESOLUTIONS = {'1920x1080': (1920, 1080), '1600x900': (1600, 900), '1280x720': (
 def _settings():
     if og.global_config is None:
         return {}
-    return og.global_config.get_config('Cloud Game') or {}
+    try:
+        return og.global_config.get_config('Cloud Game') or {}
+    except RuntimeError:
+        return {}
 
 
 def compat_enabled():
