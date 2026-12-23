@@ -836,6 +836,12 @@ class OK:
             if use_gui:
                 if not self.init_error:
                     self.app.show_main_window()
+                    if self.task_executor is not None:
+                        from PySide6.QtCore import QTimer
+                        # Defer OCR/OpenVINO initialization until Qt's event loop has
+                        # entered exec() and drained initial show/signal events; running
+                        # it before app.exec() corrupts Python's cyclic GC state on Windows.
+                        QTimer.singleShot(300, self.task_executor.init_default_ocr)
                 logger.debug('start app.exec()')
                 self.app.exec()
             else:
@@ -1163,7 +1169,8 @@ class OK:
                                           feature_set=self.feature_set,
                                           config_folder=self.config.get("config_folder"), debug=self.debug,
                                           global_config=self.global_config, ocr_target_height=ocr_target_height,
-                                          config=self.config)
+                                          config=self.config,
+                                          defer_ocr_init=not self.should_init_task_manager_headless())
         onetime_tasks = list(self.config.get('onetime_tasks', []))
         if self.should_init_task_manager_headless():
             from ok.core.task_manager import TaskManager

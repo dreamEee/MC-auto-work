@@ -102,7 +102,8 @@ class TaskExecutor:
                  wait_until_timeout=10, wait_until_settle_time=-1,
                  exit_event=None, feature_set=None,
                  ocr_lib=None,
-                 config_folder=None, debug=False, global_config=None, ocr_target_height=0, config=None):
+                 config_folder=None, debug=False, global_config=None, ocr_target_height=0, config=None,
+                 defer_ocr_init=False):
         self._frame = None
         # Unlike _frame this survives reset_scene(); used for error screenshots.
         self._last_frame = None
@@ -151,6 +152,8 @@ class TaskExecutor:
         if hasattr(self.exit_event, 'bind_condition'):
             self.exit_event.bind_condition(self._wake_condition)
         self._ocr_lib_lock = threading.Lock()
+        self._ocr_init_lock = threading.Lock()
+        self._ocr_init_started = False
         self._ocr_init_thread = None
         self.blur_overlay_processor = None
         if callable(self.config.get('blur_area')):
@@ -164,7 +167,8 @@ class TaskExecutor:
                 algorithm=lambda: self.basic_options.get('Blur Algorithm', DEFAULT_BLUR_ALGORITHM),
                 interval=lambda: self.basic_options.get('Blur Interval', 1))
             communicate.window.connect(self.blur_overlay_processor.set_visible)
-        self.init_default_ocr()
+        if not defer_ocr_init:
+            self.init_default_ocr()
 
     def load_tr(self):
         locale_name = self.locale.name() if hasattr(self.locale, "name") else str(self.locale)
@@ -202,6 +206,23 @@ class TaskExecutor:
                     self._ocr_lib[name] = self._create_ocr_lib(name)
         return self._ocr_lib[name]
 
+    def _preimport_ocr_modules(self, ocr_config):
+        """Import native OCR C-extensions (e.g. OpenVINO/pybind11) on the calling
+        thread before spawning DefaultOCRInit so they never race with PySide6/shiboken6
+        type registration and corrupt Python's cyclic GC state."""
+        if not ocr_config:
+            return
+        lib = ocr_config.get('lib')
+        if lib != 'onnxocr':
+            return
+        params = ocr_config.get('params') or {}
+        try:
+            if params.get('use_openvino', False):
+                import openvino  # noqa: F401
+            import onnxocr.onnx_paddleocr  # noqa: F401
+        except Exception as e:
+            logger.warning(f'preimport ocr modules failed: {e}')
+
     def init_default_ocr(self):
         ocr_config = self.config.get('ocr')
         if not ocr_config:
@@ -209,6 +230,11 @@ class TaskExecutor:
         default_ocr = ocr_config.get('default')
         if not default_ocr or not default_ocr.get('lib'):
             return
+        with self._ocr_init_lock:
+            if self._ocr_init_started:
+                return
+            self._ocr_init_started = True
+        self._preimport_ocr_modules(default_ocr)
         self._ocr_init_thread = threading.Thread(target=self._init_default_ocr, name="DefaultOCRInit", daemon=True)
         self._ocr_init_thread.start()
 
